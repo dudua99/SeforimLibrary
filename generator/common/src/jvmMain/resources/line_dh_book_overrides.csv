@@ -259,6 +259,7 @@ source,title,decision,reason
 "MoreBooks","השמטות הריטבא על יבמות","include","Terra corpus audit: genuine classical commentary with valid dibbur formatting"
 "MoreBooks","חוות דעת באורים","include","Terra corpus audit: genuine classical commentary with valid dibbur formatting"
 "MoreBooks","חוות דעת חדושים","include","Terra corpus audit: genuine classical commentary with valid dibbur formatting"
+"MoreBooks","חוות דעת חידושים","include","Same book as the row above, under its new title from the otzaria-library uniform-titles rename (forum 3209); both rows are kept so the order of merging does not matter"
 "MoreBooks","חידושי אגדות על מסכת עדיות","include","Terra corpus audit: genuine classical commentary with valid dibbur formatting"
 "MoreBooks","חידושי אגדות על משניות סדר טהרות","include","Terra corpus audit: genuine classical commentary with valid dibbur formatting"
 "MoreBooks","טעמא דקרא","include","Terra corpus audit: genuine classical commentary with valid dibbur formatting"
