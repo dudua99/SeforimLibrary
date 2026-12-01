@@ -3,9 +3,7 @@ package io.github.kdroidfilter.seforimlibrary.sefariasqlite
 import co.touchlab.kermit.Logger
 import io.github.kdroidfilter.seforimlibrary.sefariasqlite.manuallinks.legacyHeRefKey
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -59,14 +57,13 @@ class HeRefSpacingTest {
 
     @Test
     fun turSeifMarkersApplyToTheSingleSpacedHeRef() {
-        val segment = turSnapshot("Tur, Orach Chayim 2")
-        // The resource keeps the old spelling of this segment.
+        // The resource keeps the old spelling of this segment; its first point opens "ולא ילבש מיושב".
         assertTrue(
             "טור, אורח חיים,  ב, א" in SefariaTurSeifMarkers.loadPoints(SefariaTurSeifMarkers::class.java.classLoader),
         )
+        val segment = "ולא ילבש מיושב אלא יקח חלוקו ויכניס בו ראשו"
         val marked = SefariaTurSeifMarkers.apply("טור", "טור, אורח חיים, ב, א", segment, recordStats = false)
-        assertNotEquals(segment, marked)
-        assertTrue("[סעיף א]" in marked, marked)
+        assertEquals("<b data-otzaria-tur-seif=\"true\">[סעיף א]</b> $segment", marked)
         assertEquals(
             SefariaTurSeifMarkers.apply("טור", "טור, אורח חיים,  ב, א", segment, recordStats = false),
             marked,
@@ -98,13 +95,6 @@ class HeRefSpacingTest {
         assertTrue(linkerContextMatches("משנה ברורה, רמג, א", "משנה ברורה, רמג, א"))
         assertFalse(linkerContextMatches("משנה ברורה, רמג, א", "משנה ברורה,  רמג, ב"))
     }
-
-    private fun turSnapshot(ref: String): String =
-        requireNotNull(javaClass.classLoader.getResourceAsStream("tur_inline_markers.json")).use {
-            Json.parseToJsonElement(it.bufferedReader(Charsets.UTF_8).readText())
-                .jsonObject.getValue("snapshots").jsonObject.getValue(ref)
-                .jsonObject.getValue("text").jsonArray[0].jsonPrimitive.content
-        }
 
     private fun leaf(key: String, title: String, heTitle: String) = """
         {
