@@ -63,7 +63,7 @@ class HeRefSpacingTest {
         )
         val segment = "ולא ילבש מיושב אלא יקח חלוקו ויכניס בו ראשו"
         val marked = SefariaTurSeifMarkers.apply("טור", "טור, אורח חיים, ב, א", segment, recordStats = false)
-        assertEquals("<b data-otzaria-tur-seif=\"true\">[סעיף א]</b> $segment", marked)
+        assertEquals("${SefariaTurSeifMarkers.marker(listOf("א"))} $segment", marked)
         assertEquals(
             SefariaTurSeifMarkers.apply("טור", "טור, אורח חיים,  ב, א", segment, recordStats = false),
             marked,
