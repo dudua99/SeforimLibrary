@@ -8,6 +8,7 @@ import io.github.kdroidfilter.seforimlibrary.sefariasqlite.SefariaAuthorTitles
 import io.github.kdroidfilter.seforimlibrary.sefariasqlite.SefariaBookPayloadReader
 import io.github.kdroidfilter.seforimlibrary.sefariasqlite.filterBlacklistedPayloads
 import io.github.kdroidfilter.seforimlibrary.sefariasqlite.findDatabaseExportRoot
+import io.github.kdroidfilter.seforimlibrary.sefariasqlite.heRefSpacingKey
 import io.github.kdroidfilter.seforimlibrary.sefariasqlite.loadSefariaBlacklists
 import kotlinx.serialization.json.Json
 import java.nio.file.Path
@@ -198,12 +199,16 @@ private fun BookPayload.sectionFingerprints(requirements: RetainedLineRequiremen
 
 /**
  * Manual-links CSVs pin heRef_2 strings from before the reader put a comma after
- * the book title ("רש"י על חולין ו., ה" vs "רש"י על חולין, ו., ה"). Index keys and
- * lookups both pass through this, so either spelling resolves to the same entry.
+ * the book title ("רש"י על חולין ו., ה" vs "רש"י על חולין, ו., ה") and before it
+ * stopped doubling the space of named-node refs ("סידור אשכנז, ימי חול,  א" vs
+ * "סידור אשכנז, ימי חול, א"). Index keys and lookups both pass through this, so
+ * every spelling resolves to the same entry.
  */
 internal fun legacyHeRefKey(heTitle: String, heRef: String): String {
+    // Named-node heRef_2 values also keep the old double space before the first address.
+    val spaced = heRefSpacingKey(heRef)
     val separated = "$heTitle, "
-    return if (heRef.startsWith(separated)) "$heTitle ${heRef.removePrefix(separated)}" else heRef
+    return if (spaced.startsWith(separated)) "$heTitle ${spaced.removePrefix(separated)}" else spaced
 }
 internal fun sourceTitle(fileName: String): String {
     require(fileName.endsWith("_links.json")) { "Not a links file: $fileName" }

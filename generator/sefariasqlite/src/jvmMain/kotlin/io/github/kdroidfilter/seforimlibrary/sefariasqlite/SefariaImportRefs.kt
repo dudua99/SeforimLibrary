@@ -5,6 +5,15 @@ import java.util.concurrent.ConcurrentHashMap
 internal fun trimTrailingSeparators(value: String): String =
     value.trimEnd(':', ' ', ',')
 
+/**
+ * Until the reader stopped doubling it, every named-node (complex-schema) heRef carried two
+ * spaces before its first address ("משנה ברורה,  רמג, א"). Data keyed by heRef and written
+ * before then (Tur se'if points, curated commentary links, manual links heRef_2, LINKER
+ * context_ref) keeps that spelling; such keys and the lookups into them both pass through
+ * here, so either spelling names the same line without rewriting the data.
+ */
+internal fun heRefSpacingKey(heRef: String): String = heRef.replace(",  ", ", ")
+
 // Pre-computed gematria lookup table for common values
 private val gematriaCache = ConcurrentHashMap<Int, String>()
 

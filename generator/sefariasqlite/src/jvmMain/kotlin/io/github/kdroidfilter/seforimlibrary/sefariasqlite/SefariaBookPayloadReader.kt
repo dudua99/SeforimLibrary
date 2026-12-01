@@ -824,7 +824,9 @@ internal class SefariaBookPayloadReader(
                     output = output,
                     refEntries = refs,
                     refPrefix = "$refPrefix ",
-                    heRefPrefix = "$heRefPrefix ",
+                    // The prefix already ends with ", "; the English ref keeps its extra
+                    // space because the LINKER sidecar and citation keys use it verbatim.
+                    heRefPrefix = heRefPrefix,
                     bookEnTitle = bookEnTitle,
                     bookHeTitle = bookHeTitle,
                     headings = headings,

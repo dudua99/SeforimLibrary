@@ -25,7 +25,7 @@ class SefariaScalarIndexOffsetsTest {
         val answers = payload.refEntries.filter { it.ref.contains("Answers") }.map { it.ref }
         assertEquals(listOf("TES, Answers,  55:1", "TES, Answers,  56:1"), answers)
         // Hebrew labels stay local, as with the Zohar offsets
-        assertTrue(payload.refEntries.any { it.heRef == "תעס, תשובות,  א, א" })
+        assertTrue(payload.refEntries.any { it.heRef == "תעס, תשובות, א, א" })
     }
 
     @Test

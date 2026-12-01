@@ -31,14 +31,19 @@ internal object SefariaTurSeifMarkers {
     private val placed = AtomicInteger()
     private val skipped = AtomicInteger()
 
+    /** [RESOURCE] names segments with the old double-spaced heRef; keyed by [heRefSpacingKey]. */
     private val pointsByRef: Map<String, List<Point>> by lazy {
-        loadPoints(SefariaTurSeifMarkers::class.java.classLoader)
+        val byKey = LinkedHashMap<String, List<Point>>()
+        for ((ref, points) in loadPoints(SefariaTurSeifMarkers::class.java.classLoader)) {
+            require(byKey.put(heRefSpacingKey(ref), points) == null) { "$RESOURCE: '$ref' is listed under two spellings" }
+        }
+        byKey
     }
 
     /** Returns the Tur segment [line] of [heRef] with its se'if markers, or [line] unchanged. */
     fun apply(bookHeTitle: String, heRef: String, line: String, recordStats: Boolean = true): String {
         if (bookHeTitle != BOOK_HE_TITLE) return line
-        val points = pointsByRef[heRef] ?: return line
+        val points = pointsByRef[heRefSpacingKey(heRef)] ?: return line
         return insert(line, points, recordStats)
     }
 

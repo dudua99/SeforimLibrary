@@ -59,11 +59,12 @@ internal object SefariaCuratedCommentaryLinks {
         lineIdToBookId: Map<Long, Long>,
         logger: Logger,
     ): List<Resolved> {
-        val wanted = entries.flatMapTo(HashSet()) { listOf(it.commentaryHeRef, it.baseHeRef) }
-        val byHeRef = refs.filter { it.heRef in wanted }.groupBy { it.heRef }
+        // [RESOURCE] may still spell a named-node heRef with the old double space.
+        val wanted = entries.flatMapTo(HashSet()) { listOf(heRefSpacingKey(it.commentaryHeRef), heRefSpacingKey(it.baseHeRef)) }
+        val byHeRef = refs.filter { heRefSpacingKey(it.heRef) in wanted }.groupBy { heRefSpacingKey(it.heRef) }
 
         fun line(heRef: String): Triple<Long, Long, Int>? {
-            val ref = byHeRef[heRef]?.singleOrNull() ?: return null
+            val ref = byHeRef[heRefSpacingKey(heRef)]?.singleOrNull() ?: return null
             val lineId = lineKeyToId[ref.path to ref.lineIndex - 1] ?: return null
             val bookId = lineIdToBookId[lineId] ?: return null
             return Triple(bookId, lineId, ref.lineIndex - 1)

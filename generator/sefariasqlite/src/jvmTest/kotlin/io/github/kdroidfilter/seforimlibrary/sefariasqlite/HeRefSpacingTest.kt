@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -89,6 +90,13 @@ class HeRefSpacingTest {
         assertEquals(30L, resolved.commentaryLineId)
         assertEquals(2L, resolved.commentaryBookId)
         assertEquals(70L, resolved.baseLineId)
+    }
+
+    @Test
+    fun linkerContextFromBeforeTheFixIsTheSameLocation() {
+        assertTrue(linkerContextMatches("משנה ברורה, רמג, א", "משנה ברורה,  רמג, א"))
+        assertTrue(linkerContextMatches("משנה ברורה, רמג, א", "משנה ברורה, רמג, א"))
+        assertFalse(linkerContextMatches("משנה ברורה, רמג, א", "משנה ברורה,  רמג, ב"))
     }
 
     private fun turSnapshot(ref: String): String =

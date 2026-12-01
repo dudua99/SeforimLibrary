@@ -616,7 +616,7 @@ internal fun computeHeRefSeifMarkers(
         val where = "$bookTitle, line ${line.lineIndex} under '${siman.trim()}'"
         if (line.heRef == null && line.isSimanTopic && line.lineIndex == containerLineIndex + 1) continue
         val heRef = line.heRef ?: error("Seif marker: no heRef on $where")
-        // המפריד הוא "," עם רווח כפול אחרי שם החלק — מקצצים כל מקטע.
+        // מקצצים כל מקטע: heRef ישן נשא רווח כפול אחרי שם החלק.
         val segments = heRef.split(',').map { it.trim() }
         val seif = segments.last()
         require(segments.size >= 4 && seif.isNotEmpty()) { "Seif marker: malformed heRef '$heRef' on $where" }

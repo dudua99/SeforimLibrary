@@ -389,7 +389,9 @@ fun main(args: Array<String>) = runBlocking {
                     // necessarily the stored line; the hash says which of the two it was.
                     val shift = linkerOffsetShift(rec.book_key.source_name, content, rec.source_hash)
                     if (shift == null) { staleSource++; continue }
-                    if (rec.context_ref != null && srcLine.contextRef != rec.context_ref) { staleContext++; continue }
+                    if (rec.context_ref != null && !linkerContextMatches(srcLine.contextRef, rec.context_ref)) {
+                        staleContext++; continue
+                    }
                     val start = rec.start + shift
                     val end = rec.end + shift
                     // Content is now hash-verified, so the offsets must index it exactly.
@@ -875,6 +877,14 @@ private val headingContentRegex = Regex(
 
 internal fun isHeadingContent(content: String): Boolean =
     headingContentRegex.containsMatchIn(content)
+
+/**
+ * Whether a contextual record still sits in its line's location. Artifacts linked before the
+ * reader stopped doubling the space in named-node heRefs carry the old spelling; that is the
+ * same location, not a stale one.
+ */
+internal fun linkerContextMatches(lineContextRef: String, recordContextRef: String): Boolean =
+    heRefSpacingKey(lineContextRef) == heRefSpacingKey(recordContextRef)
 
 internal fun targetIdentityMatches(
     entry: RefEntry,
