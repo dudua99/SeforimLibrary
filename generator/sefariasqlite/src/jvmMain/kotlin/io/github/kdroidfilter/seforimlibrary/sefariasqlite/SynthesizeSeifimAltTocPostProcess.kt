@@ -35,7 +35,9 @@ import kotlin.system.exitProcess
  * 1. books whose *declared* base text (`book_base_text`, Sefaria
  *    `base_text_titles`) is a שולחן ערוך book; the SA gate is deliberate — on
  *    other bases (e.g. Rashi on Torah) a per-verse marker would be noise, not
- *    structure. Their se'if comes from the COMMENTARY links.
+ *    structure. Their se'if comes from the COMMENTARY links. The books in
+ *    [LINKED_SEIF_BOOK_TITLES] (Otzaria-typed, so no declared base) join this
+ *    group with the books whose COMMENTARY links reach them as their bases.
  * 2. the base works listed in [HEREF_SEIF_BOOK_TITLES] (שולחן ערוך הרב, ערוך
  *    השולחן, ערוך השולחן העתיד), which carry no ס"ק links at all and whose
  *    se'if is read from each line's own `heRef`.
@@ -403,9 +405,22 @@ internal fun readLinkedSeifimCandidateSnapshots(conn: Connection): List<SeifimBo
             SELECT 1 FROM alt_toc_structure s
             WHERE s.bookId = bbt.bookId AND s.key = '$SEIFIM_STRUCTURE_KEY'
           )
-        ORDER BY bbt.bookId, bbt.baseBookId
+        UNION
+        SELECT k.targetBookId, k.sourceBookId, bb.title, b.title, b.heRef, b.collectiveTitleEn
+        FROM book b
+        JOIN link k INDEXED BY idx_link_target_book ON k.targetBookId = b.id
+        JOIN connection_type c ON c.id = k.connectionTypeId
+        JOIN book bb ON bb.id = k.sourceBookId
+        WHERE b.title IN (${LINKED_SEIF_BOOK_TITLES.joinToString(",") { "?" }}) AND c.name = 'COMMENTARY'
+          AND NOT EXISTS (SELECT 1 FROM book_base_text x WHERE x.bookId = b.id)
+          AND NOT EXISTS (
+            SELECT 1 FROM alt_toc_structure s
+            WHERE s.bookId = b.id AND s.key = '$SEIFIM_STRUCTURE_KEY'
+          )
+        ORDER BY 1, 2
         """.trimIndent(),
     ).use { st ->
+        LINKED_SEIF_BOOK_TITLES.forEachIndexed { i, title -> st.setString(i + 1, title) }
         st.executeQuery().use { rs ->
             while (rs.next()) {
                 val bookId = rs.getLong(1)
@@ -508,6 +523,16 @@ private fun readLinkedSeifMarkers(
         }
     }
 }
+
+/**
+ * SA commentaries typed by Otzaria volunteers: no declared base text, but
+ * their COMMENTARY links come from the שולחן ערוך (Otzaria/otzaria#7317).
+ * Exact titles; the links decide the se'if exactly as for a declared base.
+ */
+internal val LINKED_SEIF_BOOK_TITLES = listOf(
+    "חוות דעת ביאורים",
+    "חוות דעת חדושים",
+)
 
 /**
  * Base works whose se'if is readable from the line's own heRef: Sefaria ships
