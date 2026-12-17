@@ -148,6 +148,54 @@ class SefariaInlineRefLinksTest {
     }
 
     @Test
+    fun refUnderATitleVariantResolvesThroughItsPrimaryTitle() {
+        // Kaf HaChayim cites "Kol Yaakov, Orach Chayim 691:36:1"; the book is imported as
+        // "Kol Yaakov on Shulchan Arukh", whose schema lists "Kol Yaakov" as a titleVariant.
+        val entries = listOf(
+            RefEntry("Kol Yaakov on Shulchan Arukh, Orach Chayim,  691:36:1", "קול יעקב, תרצא, לו, א", "ky", 10),
+            RefEntry("Kol Yaakov on Shulchan Arukh, Yoreh De'ah,  270:1:1", "קול יעקב, רע, א, א", "ky", 20),
+            RefEntry("Kol Yaakov on Shulchan Arukh, Yoreh De'ah,  270:5:1", "קול יעקב, רע, ה, א", "ky", 30),
+            RefEntry("Other Book 1:1", "אחר", "other", 1),
+            RefEntry("Other Book 2:1", "אחר ב", "other", 2),
+        )
+        val ids = entries.associateWith { (it.path.hashCode().toLong() shl 8) + it.lineIndex }
+        val targets = resolveInlineRefTargets(
+            refs = listOf(
+                "Kol Yaakov, Orach Chayim 691:36:1", "Kol Yaakov, Yoreh De'ah 270:5", "Kol Yaakov, Orach Chayim 1:1",
+                "Shared Alias 1:1", "Other 2:1",
+            ),
+            refsByCanonical = entries.groupBy { canonicalCitation(it.ref) },
+            allRefs = entries,
+            lineIdOf = { ids[it] },
+            titleAliases = mapOf(
+                "kol yaakov" to "kol yaakov on shulchan arukh",
+                "other" to "other book",
+            ),
+        )
+        assertEquals(ids[entries[0]], targets["Kol Yaakov, Orach Chayim 691:36:1"])
+        assertEquals(ids[entries[2]], targets["Kol Yaakov, Yoreh De'ah 270:5"], "a section under an alias opens its first line")
+        assertNull(targets["Kol Yaakov, Orach Chayim 1:1"], "the alias does not invent a line the book lacks")
+        assertNull(targets["Shared Alias 1:1"])
+        assertEquals(ids[entries[4]], targets["Other 2:1"])
+    }
+
+    @Test
+    fun titleAliasesKeepOnlyVariantsOfOneBook() {
+        val aliases = inlineRefTitleAliases(
+            listOf(
+                "Kol Yaakov on Shulchan Arukh" to listOf("kol yaakov", "kol yaakov on shulchan arukh", "קול יעקב"),
+                "Rashi on Genesis" to listOf("rashi", "rashi on bereshit"),
+                "Rashi on Exodus" to listOf("rashi", "rashi on shemot"),
+            ),
+        )
+        assertEquals("kol yaakov on shulchan arukh", aliases["kol yaakov"])
+        assertEquals("rashi on genesis", aliases["rashi on bereshit"])
+        assertNull(aliases["rashi"], "a variant two books share is no alias")
+        assertNull(aliases["kol yaakov on shulchan arukh"], "the primary title is not its own alias")
+        assertNull(aliases["קול יעקב"], "English refs only")
+    }
+
+    @Test
     fun applyWritesTheShippedTitleAndIndexAndStripsTheRest() = runBlocking {
         val dir = Files.createTempDirectory("inline-ref-links")
         val db = dir.resolve("t.db")
