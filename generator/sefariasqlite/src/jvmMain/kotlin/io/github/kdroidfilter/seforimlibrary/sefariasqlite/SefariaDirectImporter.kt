@@ -269,6 +269,8 @@ class SefariaDirectImporter(
         val versionBooks = mutableListOf<SefariaVersionsImporter.BookInput>()
         // (bookId, lineId, refs) of every line with Sefaria-ref anchors (see SefariaInlineRefLinks).
         val inlineRefAnchorLines = mutableListOf<Triple<Long, Long, List<String>>>()
+        // (enTitle, titleVariant keys) of every imported book, for refs written under a variant.
+        val inlineRefTitleVariants = mutableListOf<Pair<String, List<String>>>()
 
         // Before any book id is allocated.
         registerBookAliasesFromDescriptors(orderedDescriptors) { path ->
@@ -399,6 +401,7 @@ class SefariaDirectImporter(
                 pendingInferredKeysByBookId[bookId] = payload.inferredBaseTextTitleKeys
             }
 
+            inlineRefTitleVariants += payload.enTitle to payload.titleAliasKeys
             val refsForBook = payload.refEntries.map { it.copy(path = bookPath) }
             allRefsWithPath.addAll(refsForBook)
             versionBooks += SefariaVersionsImporter.BookInput(payload, bookId, bookPath, refsForBook)
@@ -567,6 +570,7 @@ class SefariaDirectImporter(
                 refsByCanonical = refsByCanonical,
                 allRefs = allRefsWithPath,
                 lineIdOf = { lineKeyToId[it.path to it.lineIndex - 1] },
+                titleAliases = inlineRefTitleAliases(inlineRefTitleVariants),
             )
             inlineRefLinkLines = inlineRefAnchorLines.map { (bookId, lineId, refs) ->
                 InlineRefLinkLine(bookId, lineId, refs.associateWith { targets[it] })
@@ -577,6 +581,7 @@ class SefariaDirectImporter(
             }
             inlineRefAnchorLines.clear()
         }
+        inlineRefTitleVariants.clear()
         val refsByPath = allRefsWithPath.groupBy { it.path }
         val refsByBase = mutableMapOf<String, RefEntry>()
         allRefsWithPath.forEach { entry ->

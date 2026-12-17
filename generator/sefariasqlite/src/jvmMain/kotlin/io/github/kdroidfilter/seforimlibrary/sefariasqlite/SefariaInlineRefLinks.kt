@@ -170,44 +170,87 @@ internal data class InlineRefLinkLine(
  * canonical form names exactly one imported line, or — for a section ref ("22b:2") —
  * when the lines under it all belong to one book; it then points at the section's first
  * line. A ref found in more than one book, or nowhere, resolves to null.
+ *
+ * A ref that does not resolve under its own title is retried with a leading
+ * [titleAliases] key (canonical titleVariant → canonical primary title, see
+ * [inlineRefTitleAliases]) replaced by the book's primary title, as the alt-TOC
+ * builder does: Kaf HaChayim cites "Kol Yaakov, Orach Chayim 691:36:1", a book
+ * imported as "Kol Yaakov on Shulchan Arukh".
  */
 internal fun resolveInlineRefTargets(
     refs: Collection<String>,
     refsByCanonical: Map<String, List<RefEntry>>,
     allRefs: List<RefEntry>,
     lineIdOf: (RefEntry) -> Long?,
+    titleAliases: Map<String, String> = emptyMap(),
 ): Map<String, Long?> {
     if (refs.isEmpty()) return emptyMap()
-    val canonicalOf = refs.associateWith { ref ->
-        parseCitationRange(canonicalCitation(ref))?.startCanonical ?: canonicalCitation(ref)
-    }
-    val result = HashMap<String, Long?>()
-    val unresolved = HashMap<String, MutableList<String>>()
-    for ((ref, canonical) in canonicalOf) {
-        val exact = refsByCanonical[canonical].orEmpty().distinctBy { it.path to it.lineIndex }
-        when {
-            exact.size == 1 -> result[ref] = lineIdOf(exact.single())
-            exact.size > 1 -> result[ref] = null
-            else -> unresolved.getOrPut(canonical) { mutableListOf() } += ref
+    val aliasesLongestFirst = titleAliases.keys.sortedByDescending { it.length }
+    fun viaAlias(canonical: String): String? {
+        for (alias in aliasesLongestFirst) {
+            if (canonical.startsWith("$alias ")) return titleAliases.getValue(alias) + canonical.substring(alias.length)
         }
+        return null
     }
-    if (unresolved.isNotEmpty()) {
-        // Section refs: the first line under the prefix, when one book holds all of them.
-        val firstByPath = HashMap<String, HashMap<String, RefEntry>>()
+    // Candidate canonical forms per ref, in the order they are tried.
+    val candidatesOf = refs.associateWith { ref ->
+        val canonical = parseCitationRange(canonicalCitation(ref))?.startCanonical ?: canonicalCitation(ref)
+        listOfNotNull(canonical, viaAlias(canonical)?.let { parseCitationRange(it)?.startCanonical ?: it })
+    }
+    // Section refs: the first line under the prefix, per book.
+    val sectionWanted = candidatesOf.values.flatten().filterTo(HashSet()) { refsByCanonical[it].isNullOrEmpty() }
+    val firstByPath = HashMap<String, HashMap<String, RefEntry>>()
+    if (sectionWanted.isNotEmpty()) {
         for (entry in allRefs) {
             for (prefix in addressPrefixes(canonicalCitation(entry.ref))) {
-                if (prefix !in unresolved) continue
+                if (prefix !in sectionWanted) continue
                 val byPath = firstByPath.getOrPut(prefix) { HashMap() }
                 val current = byPath[entry.path]
                 if (current == null || entry.lineIndex < current.lineIndex) byPath[entry.path] = entry
             }
         }
-        for ((canonical, sameRefs) in unresolved) {
-            val byPath = firstByPath[canonical]
-            val target = byPath?.values?.singleOrNull()?.let(lineIdOf)
-            sameRefs.forEach { result[it] = target }
+    }
+    val result = HashMap<String, Long?>()
+    for ((ref, candidates) in candidatesOf) {
+        var target: Long? = null
+        for (candidate in candidates) {
+            val exact = refsByCanonical[candidate].orEmpty().distinctBy { it.path to it.lineIndex }
+            val sections = firstByPath[candidate]?.values.orEmpty()
+            // One line, or one book's section: resolved. More than one: ambiguous, stop here.
+            val single = when {
+                exact.size == 1 -> exact.single()
+                exact.size > 1 -> break
+                sections.size == 1 -> sections.single()
+                sections.size > 1 -> break
+                else -> null
+            } ?: continue
+            target = lineIdOf(single)
+            break
+        }
+        result[ref] = target
+    }
+    return result
+}
+
+/**
+ * Canonical English titleVariant → canonical primary title, from each imported book's
+ * (primary title, alias keys). A variant listed by two books, or equal to a primary
+ * title, is left out: it cannot name one book.
+ */
+internal fun inlineRefTitleAliases(books: List<Pair<String, List<String>>>): Map<String, String> {
+    val primaries = books.mapTo(HashSet()) { canonicalCitation(it.first) }
+    val result = HashMap<String, String>()
+    val shared = HashSet<String>()
+    for ((title, aliasKeys) in books) {
+        val primary = canonicalCitation(title)
+        for (key in aliasKeys) {
+            val alias = canonicalCitation(key)
+            if (alias.isBlank() || alias in primaries || alias.any { it in '\u0590'..'\u05FF' }) continue
+            val previous = result.putIfAbsent(alias, primary)
+            if (previous != null && previous != primary) shared += alias
         }
     }
+    result.keys.removeAll(shared)
     return result
 }
 
