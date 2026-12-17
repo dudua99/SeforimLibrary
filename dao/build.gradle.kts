@@ -1,7 +1,6 @@
 
 plugins {
     alias(libs.plugins.multiplatform)
-    alias(libs.plugins.android.library)
     alias(libs.plugins.maven.publish)
     alias(libs.plugins.kotlinx.serialization)
     alias(libs.plugins.sqlDelight)
@@ -13,11 +12,6 @@ group = "io.github.kdroidfilter.seforimlibrary"
 kotlin {
     jvmToolchain(libs.versions.jvmToolchain.get().toInt())
 
-    android {
-        namespace = "io.github.kdroidfilter.seforimlibrary"
-        compileSdk = 35
-        minSdk = 21
-    }
     jvm()
 
     sourceSets {
@@ -38,10 +32,6 @@ kotlin {
             implementation(libs.sqlDelight.driver.sqlite)
         }
 
-        androidMain.dependencies {
-            implementation(libs.kotlinx.coroutines.android)
-            implementation(libs.sqlDelight.driver.android)
-        }
 
         jvmMain.dependencies {
             implementation(libs.kotlinx.coroutines.swing)
