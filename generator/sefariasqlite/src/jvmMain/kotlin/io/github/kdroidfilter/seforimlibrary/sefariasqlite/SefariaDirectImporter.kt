@@ -64,6 +64,11 @@ class SefariaDirectImporter(
     internal var persistedLinkCountsByType: Map<String, Long>? = null
         private set
 
+    // Lines carrying Sefaria-ref anchors, with each ref resolved to a line id (null =
+    // strip). Rewritten by [applyInlineRefLinks] once the DB's books are final (#7617).
+    internal var inlineRefLinkLines: List<InlineRefLinkLine> = emptyList()
+        private set
+
     suspend fun import() = coroutineScope {
         SefariaDashlessDibburim.resetSummary()
         val dbRoot = findDatabaseExportRoot(exportRoot)
@@ -262,6 +267,8 @@ class SefariaDirectImporter(
         val printedMarkerBooks = mutableListOf<SefariaInlineAnchors.BookInput>()
         val sparseBaseLines = mutableMapOf<String, List<String>>()
         val versionBooks = mutableListOf<SefariaVersionsImporter.BookInput>()
+        // (bookId, lineId, refs) of every line with Sefaria-ref anchors (see SefariaInlineRefLinks).
+        val inlineRefAnchorLines = mutableListOf<Triple<Long, Long, List<String>>>()
 
         // Before any book id is allocated.
         registerBookAliasesFromDescriptors(orderedDescriptors) { path ->
@@ -434,6 +441,10 @@ class SefariaDirectImporter(
                 }
                 val storedContent = if (payload.boldDashDibburim) SefariaTalmudDibburBold.bold(visible) else visible
                 if (storedContent !== visible) boldedLineIndexes.set(idx)
+                if (SefariaInlineRefLinks.mayContainAnchor(storedContent)) {
+                    val anchorRefs = SefariaInlineRefLinks.parse(storedContent).map { it.ref }
+                    if (anchorRefs.isNotEmpty()) inlineRefAnchorLines += Triple(bookId, lineId, anchorRefs)
+                }
                 lineBatch += Line(
                     id = lineId,
                     bookId = bookId,
@@ -550,6 +561,22 @@ class SefariaDirectImporter(
 
         // Build citation lookup for links
         val refsByCanonical = allRefsWithPath.groupBy { canonicalCitation(it.ref) }
+        if (inlineRefAnchorLines.isNotEmpty()) {
+            val targets = resolveInlineRefTargets(
+                refs = inlineRefAnchorLines.flatMapTo(HashSet()) { it.third },
+                refsByCanonical = refsByCanonical,
+                allRefs = allRefsWithPath,
+                lineIdOf = { lineKeyToId[it.path to it.lineIndex - 1] },
+            )
+            inlineRefLinkLines = inlineRefAnchorLines.map { (bookId, lineId, refs) ->
+                InlineRefLinkLine(bookId, lineId, refs.associateWith { targets[it] })
+            }
+            logger.i {
+                "Inline Sefaria ref anchors: ${inlineRefAnchorLines.sumOf { it.third.size }} in " +
+                    "${inlineRefAnchorLines.size} lines; ${targets.count { it.value != null }} of ${targets.size} refs resolve"
+            }
+            inlineRefAnchorLines.clear()
+        }
         val refsByPath = allRefsWithPath.groupBy { it.path }
         val refsByBase = mutableMapOf<String, RefEntry>()
         allRefsWithPath.forEach { entry ->

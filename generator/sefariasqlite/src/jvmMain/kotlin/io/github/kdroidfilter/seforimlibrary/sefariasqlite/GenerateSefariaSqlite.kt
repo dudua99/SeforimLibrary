@@ -152,6 +152,8 @@ fun main(args: Array<String>) = runBlocking {
                         "${split.eshelBookId} receives ${split.eshelLineCount} existing lines"
                 }
             }
+            // After the split, so each link names the book and index the line ships in (#7617).
+            applyInlineRefLinks(connection, importer.inlineRefLinkLines, Logger.withTag("InlineRefLinks"))
         }
 
         // Machine-checkable per-type link-import metrics, written as a sibling of
