@@ -158,11 +158,16 @@ internal object SefariaInlineRefLinks {
     private fun encode(s: String): String = URLEncoder.encode(s, Charsets.UTF_8).replace("+", "%20")
 }
 
-/** One imported line carrying Sefaria-ref anchors: its id and each anchor's resolved target line (null = strip). */
+/**
+ * One imported text carrying Sefaria-ref anchors: a line, or — with [versionId] — one
+ * Sefaria edition of that line (`version_line`), and each anchor's resolved target line
+ * (null = strip).
+ */
 internal data class InlineRefLinkLine(
     val bookId: Long,
     val lineId: Long,
     val targets: Map<String, Long?>,
+    val versionId: Long? = null,
 )
 
 /**
@@ -259,10 +264,14 @@ internal data class InlineRefLinkStats(
     val linkedByBook: Map<Long, Int>,
     val strippedByBook: Map<Long, Int>,
     val strippedRefs: List<Pair<Long, String>>,
+    /** Anchors in edition texts (`version_line`), counted apart from the lines. */
+    val versionLinked: Int = 0,
+    val versionStripped: Int = 0,
 )
 
 /**
- * Rewrites the anchors of [lines] in the DB behind [conn]. Run after every step that
+ * Rewrites the anchors of [lines] in the DB behind [conn] — line texts, and edition texts
+ * (`version_line`) for entries with a version id, so an edition equal to its line stays equal. Run after every step that
  * moves lines between books or renumbers them, so the link carries the shipped title
  * and line index. A ref whose target line is gone, or whose book title cannot be
  * carried by the link, is stripped like an unresolved one.
@@ -271,6 +280,8 @@ internal fun applyInlineRefLinks(conn: Connection, lines: List<InlineRefLinkLine
     val linked = HashMap<Long, Int>()
     val stripped = HashMap<Long, Int>()
     val strippedRefs = mutableListOf<Pair<Long, String>>()
+    var versionLinked = 0
+    var versionStripped = 0
     if (lines.isEmpty()) return InlineRefLinkStats(linked, stripped, strippedRefs)
     val targetCache = HashMap<Long, SefariaInlineRefLinks.Target?>()
     fun target(lineId: Long): SefariaInlineRefLinks.Target? = targetCache.getOrPut(lineId) {
@@ -288,32 +299,56 @@ internal fun applyInlineRefLinks(conn: Connection, lines: List<InlineRefLinkLine
     val autoCommit = conn.autoCommit
     conn.autoCommit = false
     try {
-        conn.prepareStatement("SELECT bookId, content FROM line WHERE id = ?").use { select ->
-            conn.prepareStatement("UPDATE line SET content = ? WHERE id = ?").use { update ->
-                for (line in lines) {
-                    select.setLong(1, line.lineId)
-                    val (bookId, content) = select.executeQuery().use { rs ->
+        val selectLine = conn.prepareStatement("SELECT bookId, content FROM line WHERE id = ?")
+        val updateLine = conn.prepareStatement("UPDATE line SET content = ? WHERE id = ?")
+        val selectVersion = conn.prepareStatement("SELECT content FROM version_line WHERE versionId = ? AND lineId = ?")
+        val updateVersion = conn.prepareStatement("UPDATE version_line SET content = ? WHERE versionId = ? AND lineId = ?")
+        try {
+            for (line in lines) {
+                val versionId = line.versionId
+                val (bookId, content) = if (versionId == null) {
+                    selectLine.setLong(1, line.lineId)
+                    selectLine.executeQuery().use { rs ->
                         check(rs.next()) { "Inline Sefaria ref line ${line.lineId} is missing" }
                         rs.getLong(1) to rs.getString(2)
                     }
-                    val rewritten = SefariaInlineRefLinks.rewrite(content) { ref ->
-                        check(ref in line.targets) { "Inline Sefaria ref '$ref' of line ${line.lineId} was not resolved" }
-                        val resolved = line.targets[ref]?.let(::target)
-                        if (resolved == null) {
+                } else {
+                    selectVersion.setLong(1, versionId)
+                    selectVersion.setLong(2, line.lineId)
+                    // A row the versions batch did not keep has nothing to rewrite.
+                    line.bookId to (selectVersion.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null } ?: continue)
+                }
+                val rewritten = SefariaInlineRefLinks.rewrite(content) { ref ->
+                    check(ref in line.targets) { "Inline Sefaria ref '$ref' of line ${line.lineId} was not resolved" }
+                    val resolved = line.targets[ref]?.let(::target)
+                    when {
+                        versionId != null && resolved == null -> {
+                            versionStripped++
+                            strippedRefs += line.lineId to ref
+                        }
+                        versionId != null -> versionLinked++
+                        resolved == null -> {
                             stripped.merge(bookId, 1, Int::plus)
                             strippedRefs += line.lineId to ref
-                        } else {
-                            linked.merge(bookId, 1, Int::plus)
                         }
-                        resolved
+                        else -> linked.merge(bookId, 1, Int::plus)
                     }
-                    if (rewritten != content) {
-                        update.setString(1, rewritten)
-                        update.setLong(2, line.lineId)
-                        update.executeUpdate()
-                    }
+                    resolved
+                }
+                if (rewritten == content) continue
+                if (versionId == null) {
+                    updateLine.setString(1, rewritten)
+                    updateLine.setLong(2, line.lineId)
+                    updateLine.executeUpdate()
+                } else {
+                    updateVersion.setString(1, rewritten)
+                    updateVersion.setLong(2, versionId)
+                    updateVersion.setLong(3, line.lineId)
+                    updateVersion.executeUpdate()
                 }
             }
+        } finally {
+            listOf(selectLine, updateLine, selectVersion, updateVersion).forEach { it.close() }
         }
         conn.commit()
     } catch (e: Throwable) {
@@ -325,8 +360,9 @@ internal fun applyInlineRefLinks(conn: Connection, lines: List<InlineRefLinkLine
     val books = (linked.keys + stripped.keys).sorted()
     logger.i {
         "Inline Sefaria ref anchors: ${linked.values.sum()} linked, ${stripped.values.sum()} stripped " +
-            "(per book: " + books.joinToString { "$it=${linked[it] ?: 0}/${stripped[it] ?: 0}" } + ")"
+            "(per book: " + books.joinToString { "$it=${linked[it] ?: 0}/${stripped[it] ?: 0}" } + "); " +
+            "editions: $versionLinked linked, $versionStripped stripped"
     }
     strippedRefs.forEach { (lineId, ref) -> logger.i { "Inline Sefaria ref stripped: line $lineId ref '$ref'" } }
-    return InlineRefLinkStats(linked, stripped, strippedRefs)
+    return InlineRefLinkStats(linked, stripped, strippedRefs, versionLinked, versionStripped)
 }

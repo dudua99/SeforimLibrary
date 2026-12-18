@@ -85,6 +85,9 @@ internal class SefariaVersionsImporter(
 
     private val titlesUsage = VersionTitlesUsage(hebrewTitles, logger)
 
+    /** (versionId, lineId, refs) of stored edition lines with Sefaria-ref anchors (see SefariaInlineRefLinks). */
+    internal val inlineRefAnchorRows = mutableListOf<Triple<Long, Long, List<String>>>()
+
     private val versionBatch = mutableListOf<BookVersion>()
     private val lineBatch = mutableListOf<VersionLine>()
 
@@ -327,6 +330,11 @@ internal class SefariaVersionsImporter(
             versionBatch.clear()
         }
         if (lineBatch.isNotEmpty()) {
+            for (row in lineBatch) {
+                if (!SefariaInlineRefLinks.mayContainAnchor(row.content)) continue
+                val refs = SefariaInlineRefLinks.parse(row.content).map { it.ref }
+                if (refs.isNotEmpty()) inlineRefAnchorRows += Triple(row.versionId, row.lineId, refs)
+            }
             repository.insertVersionLinesBatch(lineBatch)
             lineBatch.clear()
         }

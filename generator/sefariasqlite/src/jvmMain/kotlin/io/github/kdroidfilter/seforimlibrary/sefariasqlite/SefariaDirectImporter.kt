@@ -549,9 +549,11 @@ class SefariaDirectImporter(
                     "perBook=${versionsBlacklist.perBookKeys.values.sumOf { it.size }}"
             }
         }
-        SefariaVersionsImporter(
+        val versionsImporter = SefariaVersionsImporter(
             repository, allocator, json, bookPayloadReader, logger, versionsBlacklist, versionHebrewTitles,
-        ).import(versionBooks, lineKeyToId)
+        )
+        versionsImporter.import(versionBooks, lineKeyToId)
+        val inlineRefVersionRows = versionsImporter.inlineRefAnchorRows
         versionBooks.clear()
 
         // Apply default mappings
@@ -564,9 +566,9 @@ class SefariaDirectImporter(
 
         // Build citation lookup for links
         val refsByCanonical = allRefsWithPath.groupBy { canonicalCitation(it.ref) }
-        if (inlineRefAnchorLines.isNotEmpty()) {
+        if (inlineRefAnchorLines.isNotEmpty() || inlineRefVersionRows.isNotEmpty()) {
             val targets = resolveInlineRefTargets(
-                refs = inlineRefAnchorLines.flatMapTo(HashSet()) { it.third },
+                refs = (inlineRefAnchorLines + inlineRefVersionRows).flatMapTo(HashSet()) { it.third },
                 refsByCanonical = refsByCanonical,
                 allRefs = allRefsWithPath,
                 lineIdOf = { lineKeyToId[it.path to it.lineIndex - 1] },
@@ -574,12 +576,16 @@ class SefariaDirectImporter(
             )
             inlineRefLinkLines = inlineRefAnchorLines.map { (bookId, lineId, refs) ->
                 InlineRefLinkLine(bookId, lineId, refs.associateWith { targets[it] })
+            } + inlineRefVersionRows.map { (versionId, lineId, refs) ->
+                InlineRefLinkLine(lineIdToBookId.getValue(lineId), lineId, refs.associateWith { targets[it] }, versionId)
             }
             logger.i {
                 "Inline Sefaria ref anchors: ${inlineRefAnchorLines.sumOf { it.third.size }} in " +
-                    "${inlineRefAnchorLines.size} lines; ${targets.count { it.value != null }} of ${targets.size} refs resolve"
+                    "${inlineRefAnchorLines.size} lines, ${inlineRefVersionRows.sumOf { it.third.size }} in " +
+                    "${inlineRefVersionRows.size} edition lines; ${targets.count { it.value != null }} of ${targets.size} refs resolve"
             }
             inlineRefAnchorLines.clear()
+            inlineRefVersionRows.clear()
         }
         inlineRefTitleVariants.clear()
         val refsByPath = allRefsWithPath.groupBy { it.path }
