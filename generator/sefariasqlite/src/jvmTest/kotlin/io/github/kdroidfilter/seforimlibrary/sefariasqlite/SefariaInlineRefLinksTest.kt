@@ -252,4 +252,78 @@ class SefariaInlineRefLinksTest {
         dir.toFile().deleteRecursively()
         Unit
     }
+
+    @Test
+    fun versionTextsOfALineAreRewrittenLikeTheLineItself() = runBlocking {
+        // Sefaria editions are stored per line in version_line; an edition equal to the line
+        // is later stored as NULL (inherit). Its anchors must change the same way, or the
+        // edition keeps the dead link and stops inheriting the line.
+        val dir = Files.createTempDirectory("inline-ref-versions")
+        val db = dir.resolve("t.db")
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${db.toAbsolutePath()}")
+        SeforimDb.Schema.create(driver)
+        val repo = SeforimRepository(db.toString(), driver)
+        val sourceId = repo.insertSource("Sefaria-Test")
+        val catId = repo.insertCategory(Category(0, null, "הלכה", level = 0, order = 1))
+        fun book(id: Long, title: String) = Book(
+            id = id, categoryId = catId, sourceId = sourceId, title = title, heRef = title,
+            authors = emptyList(), pubPlaces = emptyList(), pubDates = emptyList(),
+            heShortDesc = null, notesContent = null, order = id.toFloat(), topics = emptyList(),
+            isBaseBook = false, totalLines = 2, hasAltStructures = false, hasTeamim = false, hasNekudot = false,
+        )
+        repo.insertBook(book(1, "כף החיים"))
+        repo.insertBook(book(2, "קול יעקב"))
+        val ky = "Kol Yaakov, Orach Chayim 691:36:1"
+        val lineText = "ע\"ש ${anchor(ky, "כאן.")}"
+        val onlyInEdition = "לחץ ${anchor("Kol Yaakov, Orach Chayim 690:1:1", "כאן.")} ${anchor("Kol Yaakov, Orach Chayim 282:1:1", "שם")}"
+        repo.insertLinesBatch(
+            listOf(
+                Line(id = 10, bookId = 1, lineIndex = 0, content = lineText, heRef = "כף החיים א"),
+                Line(id = 11, bookId = 1, lineIndex = 1, content = "נוסח אחר", heRef = "כף החיים ב"),
+                Line(id = 20, bookId = 2, lineIndex = 3, content = "x", heRef = "קול יעקב, תרצא, לו, א"),
+                Line(id = 21, bookId = 2, lineIndex = 0, content = "y", heRef = "קול יעקב, תרצ, א, א"),
+            ),
+        )
+        repo.close()
+        DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}").use { conn ->
+            conn.createStatement().use {
+                it.executeUpdate("INSERT INTO book_version(id, bookId, versionTitle, hasContent) VALUES (7, 1, 'Kol Yaakov References', 1)")
+            }
+            conn.prepareStatement("INSERT INTO version_line(versionId, lineId, content, charCount) VALUES (7, ?, ?, 0)").use { st ->
+                for ((lineId, text) in listOf(10L to lineText, 11L to onlyInEdition)) {
+                    st.setLong(1, lineId); st.setString(2, text); st.executeUpdate()
+                }
+            }
+            val stats = applyInlineRefLinks(
+                conn,
+                listOf(
+                    InlineRefLinkLine(bookId = 1, lineId = 10, targets = mapOf(ky to 20L)),
+                    InlineRefLinkLine(bookId = 1, lineId = 10, targets = mapOf(ky to 20L), versionId = 7),
+                    InlineRefLinkLine(
+                        bookId = 1, lineId = 11, versionId = 7,
+                        targets = mapOf("Kol Yaakov, Orach Chayim 690:1:1" to 21L, "Kol Yaakov, Orach Chayim 282:1:1" to null),
+                    ),
+                ),
+                Logger.withTag("test"),
+            )
+            fun one(sql: String): String = conn.prepareStatement(sql).use { st ->
+                st.executeQuery().use { rs -> rs.next(); rs.getString(1) }
+            }
+            val line = one("SELECT content FROM line WHERE id = 10")
+            assertEquals("ע\"ש <a href=\"${href("קול יעקב", 3, "קול יעקב, תרצא, לו, א")}\">כאן.</a>", line)
+            assertEquals(line, one("SELECT content FROM version_line WHERE versionId = 7 AND lineId = 10"), "the edition still equals its line")
+            assertEquals(
+                "לחץ <a href=\"${href("קול יעקב", 0, "קול יעקב, תרצ, א, א")}\">כאן.</a> שם",
+                one("SELECT content FROM version_line WHERE versionId = 7 AND lineId = 11"),
+            )
+            assertEquals("נוסח אחר", one("SELECT content FROM line WHERE id = 11"))
+            // Book counts describe the lines; edition rows are counted on their own.
+            assertEquals(mapOf(1L to 1), stats.linkedByBook)
+            assertEquals(emptyMap(), stats.strippedByBook)
+            assertEquals(2, stats.versionLinked)
+            assertEquals(1, stats.versionStripped)
+        }
+        dir.toFile().deleteRecursively()
+        Unit
+    }
 }
