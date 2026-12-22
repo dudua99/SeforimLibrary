@@ -348,6 +348,48 @@ class Phase1CheckpointTest(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in self.cache.iterdir()), [".lock"])
                 self.assertEqual({p.name: p.read_bytes() for p in self.build.iterdir()}, self.built)
 
+    def notice(self, guest, host, **extra):
+        def free(path):
+            return int((host if Path(path) == self.host else guest) * recovery.GIB)
+        return self.run_action("notice", **{"available": {"side_effect": free}, **extra})
+
+    def test_a_disk_too_full_for_the_save_is_announced_before_the_build(self):
+        self.assertIn("notice", checkpoint.__doc__, "nothing announces a full host disk before the build")
+        expected = checkpoint.EXPECTED_BYTES / recovery.GIB
+        for guest, host, numbers in (
+                (128, 51, f"Windows C: has 51.0 GiB free, {expected + 40:.1f} GiB needed (40 GiB reserve)"),
+                (30, 128, f"guest disk has 30.0 GiB free, {expected + 20:.1f} GiB needed (20 GiB reserve)")):
+            with self.subTest(numbers=numbers):
+                code, out = self.notice(guest, host)
+                self.assertEqual(code, 0)
+                self.assertEqual(out.count("::warning::"), 1, out)
+                self.assertIn(numbers, out)
+        code, out = self.notice(128, expected + 40.1)
+        self.assertEqual(code, 0)
+        self.assertNotIn("::warning::", out)
+        self.assertIn(f"{expected + 40.1:.1f} GiB", out)
+
+    def test_the_notice_expects_the_size_of_the_last_checkpoint_which_the_save_frees_first(self):
+        self.assertIn("notice", checkpoint.__doc__, "nothing announces a full host disk before the build")
+        self.saved()
+        manifest = {"total_bytes": 30 * recovery.GIB}
+        with mock.patch.object(checkpoint, "load", return_value=manifest):
+            # save() discards the old 30 GiB before it writes; C: does not shrink with it.
+            self.assertNotIn("::warning::", self.notice(20, 70)[1])
+            self.assertIn("guest disk has 49.0 GiB free, 50.0 GiB needed", self.notice(19, 70)[1])
+            self.assertIn("Windows C: has 69.0 GiB free, 70.0 GiB needed", self.notice(20, 69)[1])
+        before = {p.name: p.read_bytes() for p in self.current().iterdir()}
+        self.notice(1, 1)
+        self.assertEqual({p.name: p.read_bytes() for p in self.current().iterdir()}, before)
+
+    def test_the_notice_never_fails_the_build(self):
+        self.assertIn("notice", checkpoint.__doc__, "nothing announces a full host disk before the build")
+        code, out = self.run_action("notice", available={"side_effect": OSError("statvfs")})
+        self.assertEqual((code, out.count("::warning::")), (0, 1))
+        (self.cache / "current").mkdir(parents=True)
+        code, out = self.notice(128, 128)
+        self.assertEqual((code, out.count("::warning::")), (0, 0), out)
+
     def test_an_interrupted_save_is_never_adoptable_and_is_cleared_by_the_next(self):
         def partial(handle, data, deadline):
             os.write(handle, data[:3])
@@ -504,6 +546,20 @@ class Phase1CheckpointWorkflowTest(unittest.TestCase):
             if name and any(token in name for token in ("immutable snapshot", "Run LinkerToOtzaria", "Apply LINKER",
                                                         "QA —", "Stage release", "Seal the staged", "Prefetch")):
                 self.assertNotIn("phase1_checkpoint", step.get("if", ""), name)
+
+    def test_the_notice_runs_before_any_long_step_and_only_when_the_save_would(self):
+        name = "Warn early when the Phase1 checkpoint will not fit"
+        self.assertIn(name, self.names)
+        step = self.steps[name]
+        self.assertEqual(step["run"], "python3 .pipeline-control/.github/scripts/phase1_checkpoint.py notice")
+        self.assertIs(step["continue-on-error"], True)
+        self.assertLessEqual(step["timeout-minutes"], 2)
+        for condition in ("inputs.runner_selection == 'local'", "inputs.phase1_recovery == ''",
+                          "steps.resume.outputs.resume != 'true'"):
+            self.assertIn(condition, step["if"])
+        self.assertEqual(self.names[self.names.index(name) - 1], "Disk before build")
+        # Outside the Phase1 recipe: adding it must not invalidate a saved checkpoint.
+        self.assertLess(self.names.index(name), self.names.index(checkpoint.RECIPE_FIRST))
 
     def test_save_follows_the_dump_and_can_never_fail_the_build(self):
         position = self.names.index("Save the automatic Phase1 checkpoint (durable)")
