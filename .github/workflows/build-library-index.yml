@@ -398,6 +398,82 @@ jobs:
           mkdir -p "$WORK/books" "$WORK/data" "$WORK/parts"
           echo "WORK=$WORK" >> "$GITHUB_ENV"
 
+      # The bundled Talmud Bavli volumes are NEVER indexed — IndexingRepository
+      # .isIndexableBook excludes them outright (their text is already in the
+      # database, and indexing the scan too only duplicated every hit). They are
+      # laid down anyway because catalogueOrder, the high half of every document
+      # id, is a POSITION in the whole catalogue tree
+      # (SearchCatalogueOrderHelper.buildOrderedKeys): the volumes are inserted
+      # into the תלמוד בבלי subtree, which sorts fourth of seventeen top
+      # categories, so building without them would shift the order of nearly the
+      # entire library against what the application computes on the user's
+      # machine — silently, since the staleness check compares only
+      # kCatalogueOrderRevision and not the order itself.
+      # In the background: only the index build reads them, they are written
+      # nowhere else, and the ~3 minutes fit beside the preparation of the image,
+      # the application and the database. "Lay down ..." below waits for them.
+      - name: Start laying down the bundled Talmud Bavli volumes (background)
+        run: |
+          bash .github/scripts/background_step.sh start "$WORK/talmud-step" <<'BASH'
+          ARCHIVE="$WORK/talmud_bavli_latest.tar.zst"
+          # --speed-limit/--speed-time, not just --max-time: --retry does not
+          # fire for a connection that stays open and stops transferring.
+          curl -fsSL --retry 3 --retry-delay 5 \
+            --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+            -o "$ARCHIVE" \
+            https://github.com/Otzaria/otzaria-library/releases/latest/download/talmud_bavli_latest.tar.zst
+          SHA=$(sha256sum "$ARCHIVE" | awk '{print $1}')
+          zstd -d -c "$ARCHIVE" | tar -xf - -C "$WORK/books"
+
+          # What the application build writes here after its own extraction, and
+          # the only thing that reads it: DatabaseConstants
+          # .isTalmudBavliInstallInProgress treats the literal value 'installing'
+          # as a half-finished install and makes the whole directory invisible —
+          # which would drop every volume out of the catalogue silently. Writing
+          # the digest, exactly as build-and-announce.yml does, makes that
+          # impossible instead of hoping the archive never carries such a file.
+          sha256sum "$ARCHIVE" | cut -d' ' -f1 > "$WORK/books/תלמוד בבלי/.version"
+
+          # The gate the application build enforces is over the volume NAME SET,
+          # because that is what decides catalogue order:
+          # _addBundledTalmudBavliPdfBooksToCategory derives each title with
+          # getTitleFromPath and places it beside the text book of that title.
+          # Hashing the archive instead would be wrong twice over — a re-scan of
+          # the same tractates at better quality would fail a build for nothing,
+          # and it would say nothing about what actually landed on disk.
+          #
+          # Derived from the ARCHIVE LISTING, byte-identically to volume_names()
+          # in the application's tool/release/fetch_prebuilt_library_index.sh —
+          # the two digests are only comparable while these two pipelines stay
+          # the same. Change one, change the other in the same cycle.
+          zstd -d -c "$ARCHIVE" | tar -tf - | sed 's#.*/##' | grep -i '\.pdf$' \
+            | LC_ALL=C sort -u > "$WORK/volumes.txt"
+          # ...and then proved against what is actually on disk. This is what
+          # catches the silent case the digest alone cannot: an archive with
+          # nested directories, or an extraction that landed somewhere the
+          # application will not look, leaves the two lists different.
+          find "$WORK/books/תלמוד בבלי" -maxdepth 1 -name '*.pdf' -printf '%f\n' \
+            | LC_ALL=C sort -u > "$WORK/volumes-on-disk.txt"
+          cmp -s "$WORK/volumes.txt" "$WORK/volumes-on-disk.txt" || {
+            echo "::error::the volumes named in the archive are not the ones sitting in books/תלמוד בבלי — the catalogue the index is built from would not be the one the application computes"
+            diff "$WORK/volumes.txt" "$WORK/volumes-on-disk.txt" || true
+            exit 1
+          }
+          VOLUMES=$(wc -l < "$WORK/volumes.txt")
+          [ "$VOLUMES" -gt 0 ] || {
+            echo "::error::talmud_bavli_latest.tar.zst laid down no PDF volumes — the catalogue order would not match the application's"
+            exit 1
+          }
+          VOLUMES_DIGEST=$(sha256sum "$WORK/volumes.txt" | awk '{print $1}')
+          rm -f "$ARCHIVE"
+          {
+            echo "talmud_bavli_sha256=$SHA"
+            echo "talmud_volumes=$VOLUMES"
+            echo "talmud_volumes_digest=$VOLUMES_DIGEST"
+          } >> "$GITHUB_OUTPUT"
+          echo "$VOLUMES bundled volumes in place (name-set $VOLUMES_DIGEST, archive $SHA)"
+          BASH
+
       - name: Read the pinned application release descriptors
         uses: actions/download-artifact@v4
         with:
@@ -692,78 +768,9 @@ jobs:
           # An engine that skips compressed line_note bodies would index every book without its notes.
           python3 -I .github/scripts/check_note_body_engine.py "$WORK/books/seforim.db" "$SEARCH_ENGINE_VERSION"
 
-      # The bundled Talmud Bavli volumes are NEVER indexed — IndexingRepository
-      # .isIndexableBook excludes them outright (their text is already in the
-      # database, and indexing the scan too only duplicated every hit). They are
-      # laid down anyway because catalogueOrder, the high half of every document
-      # id, is a POSITION in the whole catalogue tree
-      # (SearchCatalogueOrderHelper.buildOrderedKeys): the volumes are inserted
-      # into the תלמוד בבלי subtree, which sorts fourth of seventeen top
-      # categories, so building without them would shift the order of nearly the
-      # entire library against what the application computes on the user's
-      # machine — silently, since the staleness check compares only
-      # kCatalogueOrderRevision and not the order itself.
       - name: Lay down the bundled Talmud Bavli volumes (present, never indexed)
         id: talmud
-        run: |
-          set -euo pipefail
-          ARCHIVE="$WORK/talmud_bavli_latest.tar.zst"
-          # --speed-limit/--speed-time, not just --max-time: --retry does not
-          # fire for a connection that stays open and stops transferring.
-          curl -fsSL --retry 3 --retry-delay 5 \
-            --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
-            -o "$ARCHIVE" \
-            https://github.com/Otzaria/otzaria-library/releases/latest/download/talmud_bavli_latest.tar.zst
-          SHA=$(sha256sum "$ARCHIVE" | awk '{print $1}')
-          zstd -d -c "$ARCHIVE" | tar -xf - -C "$WORK/books"
-
-          # What the application build writes here after its own extraction, and
-          # the only thing that reads it: DatabaseConstants
-          # .isTalmudBavliInstallInProgress treats the literal value 'installing'
-          # as a half-finished install and makes the whole directory invisible —
-          # which would drop every volume out of the catalogue silently. Writing
-          # the digest, exactly as build-and-announce.yml does, makes that
-          # impossible instead of hoping the archive never carries such a file.
-          sha256sum "$ARCHIVE" | cut -d' ' -f1 > "$WORK/books/תלמוד בבלי/.version"
-
-          # The gate the application build enforces is over the volume NAME SET,
-          # because that is what decides catalogue order:
-          # _addBundledTalmudBavliPdfBooksToCategory derives each title with
-          # getTitleFromPath and places it beside the text book of that title.
-          # Hashing the archive instead would be wrong twice over — a re-scan of
-          # the same tractates at better quality would fail a build for nothing,
-          # and it would say nothing about what actually landed on disk.
-          #
-          # Derived from the ARCHIVE LISTING, byte-identically to volume_names()
-          # in the application's tool/release/fetch_prebuilt_library_index.sh —
-          # the two digests are only comparable while these two pipelines stay
-          # the same. Change one, change the other in the same cycle.
-          zstd -d -c "$ARCHIVE" | tar -tf - | sed 's#.*/##' | grep -i '\.pdf$' \
-            | LC_ALL=C sort -u > "$WORK/volumes.txt"
-          # ...and then proved against what is actually on disk. This is what
-          # catches the silent case the digest alone cannot: an archive with
-          # nested directories, or an extraction that landed somewhere the
-          # application will not look, leaves the two lists different.
-          find "$WORK/books/תלמוד בבלי" -maxdepth 1 -name '*.pdf' -printf '%f\n' \
-            | LC_ALL=C sort -u > "$WORK/volumes-on-disk.txt"
-          cmp -s "$WORK/volumes.txt" "$WORK/volumes-on-disk.txt" || {
-            echo "::error::the volumes named in the archive are not the ones sitting in books/תלמוד בבלי — the catalogue the index is built from would not be the one the application computes"
-            diff "$WORK/volumes.txt" "$WORK/volumes-on-disk.txt" || true
-            exit 1
-          }
-          VOLUMES=$(wc -l < "$WORK/volumes.txt")
-          [ "$VOLUMES" -gt 0 ] || {
-            echo "::error::talmud_bavli_latest.tar.zst laid down no PDF volumes — the catalogue order would not match the application's"
-            exit 1
-          }
-          VOLUMES_DIGEST=$(sha256sum "$WORK/volumes.txt" | awk '{print $1}')
-          rm -f "$ARCHIVE"
-          {
-            echo "talmud_bavli_sha256=$SHA"
-            echo "talmud_volumes=$VOLUMES"
-            echo "talmud_volumes_digest=$VOLUMES_DIGEST"
-          } >> "$GITHUB_OUTPUT"
-          echo "$VOLUMES bundled volumes in place (name-set $VOLUMES_DIGEST, archive $SHA)"
+        run: bash .github/scripts/background_step.sh wait "$WORK/talmud-step" 60
 
       - name: Build the index with the verified published application
         run: |
@@ -1025,4 +1032,6 @@ jobs:
         # files survive, and the NEXT run of any workflow on this runner dies
         # in actions/checkout's `git clean -ffdx` — the job wedges the runner
         # rather than itself.
-        run: sudo rm -rf "$GITHUB_WORKSPACE/index-build"
+        run: |
+          bash .github/scripts/background_step.sh stop "$GITHUB_WORKSPACE/index-build/talmud-step" || true
+          sudo rm -rf "$GITHUB_WORKSPACE/index-build"
