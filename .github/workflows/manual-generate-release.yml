@@ -836,6 +836,14 @@ jobs:
             df -h /mnt/c
           fi
 
+      # The save after the Dump skips itself on a full disk, an hour from now. Say so while
+      # there is still time to free space. A warning only: the build does not need the room.
+      - name: Warn early when the Phase1 checkpoint will not fit
+        if: inputs.runner_selection == 'local' && inputs.phase1_recovery == '' && steps.resume.outputs.resume != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 .pipeline-control/.github/scripts/phase1_checkpoint.py notice
+
       # ─── RAM-backed build dir (tmpfs) ──────────────────────────────────────
       # The DB build is fsync-bound on the OCI network block volume: CPU and RAM
       # sit idle in iowait while SQLite waits on per-commit fsyncs to slow

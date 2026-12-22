@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Automatic post-Dump checkpoint: a run whose Phase1 inputs did not change skips Generate and Dump (#183).
 
+  phase1_checkpoint.py notice    right after "Disk before build"; warns when the save will not fit, never fails
   phase1_checkpoint.py save      right after "Dump lines snapshot for the linker"; never fails the job
   phase1_checkpoint.py restore   right after "Auto-discover prior releases"; writes restored= and
                                  release_tag= outputs, and SNAPSHOT_ZST_SHA256 + ALLOCATOR_SEED_* env
@@ -54,6 +55,8 @@ FORMAT = "otzaria-phase1-checkpoint-v1"
 # A restore copies ~12.4 GiB (run 50677581451: DB ~9.3, buildstate 1.46, snapshot 1.41 GiB),
 # a save the same; both take minutes. Past this the ordinary path is the faster one.
 DEADLINE = 15 * 60
+# What notice() assumes before this runner has a checkpoint of its own to measure.
+EXPECTED_BYTES = int(12.4 * GIB)
 STAGE = ".phase1-checkpoint-incomplete"
 WORKFLOW = Path(".github/workflows/manual-generate-release.yml")
 RECIPE_FIRST = "Bridle daemon heaps + generator forks for the 16 GB runner"
@@ -188,15 +191,28 @@ def fingerprint(value):
     return sha256(json.dumps(value, sort_keys=True).encode("utf-8"))[:12]
 
 
-def available_room(base, size):
+def available_room(base, size, reclaimed=0):
     # The guest disk is a VHDX on C:; filling C: (77 GiB free on run 50677581451) stalls the
     # whole host, so the Windows volume keeps the manual recovery's reserve as well.
     need(os.path.ismount(recovery.HOST_MOUNT), "the Windows volume behind the WSL disk is not mounted")
     for path, reserve, what in ((base, recovery.GUEST_RESERVE, "guest disk"),
                                 (recovery.HOST_MOUNT, recovery.HOST_RESERVE, "Windows C:")):
-        free = recovery.available(path)
+        free = recovery.available(path) + (reclaimed if path == base else 0)
         need(free >= size + reserve, f"{what} has {free / GIB:.1f} GiB free, "
                                      f"{(size + reserve) / GIB:.1f} GiB needed ({reserve // GIB} GiB reserve)")
+
+
+def notice():
+    """Say before the build what save() would only find out after Generate and Dump."""
+    base = root()
+    try:
+        # save() discards this one first: its blocks are free again in the guest, not on C:.
+        size = kept = load(base / "current")["total_bytes"]
+    except (OSError, Refused):
+        size, kept = EXPECTED_BYTES, 0
+    available_room(base, size, reclaimed=kept)
+    print(f"Phase1 checkpoint: room for ~{size / GIB:.1f} GiB; guest disk {recovery.available(base) / GIB:.1f} GiB "
+          f"and Windows C: {recovery.available(recovery.HOST_MOUNT) / GIB:.1f} GiB free")
 
 
 def discard(base):
@@ -444,7 +460,7 @@ def reason(error):
 
 def main(argv):
     action = argv[0] if len(argv) == 1 else ""
-    if action not in {"save", "restore"}:
+    if action not in {"notice", "save", "restore"}:
         raise SystemExit(__doc__)
 
     def interrupted(_signum, _frame):
@@ -453,6 +469,13 @@ def main(argv):
         signal.signal(sig, interrupted)
     signal.setitimer(signal.ITIMER_REAL, DEADLINE + 60)
     try:
+        if action == "notice":
+            try:
+                notice()
+            except Exception as error:
+                print(f"::warning::the Phase1 checkpoint of this build will probably not be saved: {reason(error)}. "
+                      f"The build continues; a re-run would repeat Generate and Dump. Free space before the Dump to keep it")
+            return 0
         if action == "save":
             try:
                 save()
