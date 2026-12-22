@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1532,6 +1533,103 @@ class LibraryIndexSlotsTest(unittest.TestCase):
         done = self.slots("promote", "--slot", "s12", "--release-tag", "0.9.98.3+809", "--run-id", "1")
         self.assertEqual(done.returncode, 1)
         self.assertIn("another database", done.stderr)
+
+
+@unittest.skipIf(yaml is None or os.name == "nt", "needs PyYAML and the Linux/POSIX tools")
+class TalmudVolumesInBackgroundTest(unittest.TestCase):
+    """Execute the workflow's real steps that lay down the volumes beside the other preparation."""
+
+    START = "Start laying down the bundled Talmud Bavli volumes (background)"
+    WAIT = "Lay down the bundled Talmud Bavli volumes (present, never indexed)"
+
+    def setUp(self):
+        self.steps = steps_of(yaml.safe_load(INDEX.read_text())["jobs"]["index"])
+        self.names = [step.get("name") for step in self.steps]
+
+    def prepare(self, volumes=("ברכות.pdf", "שבת.pdf"), directory="תלמוד בבלי"):
+        self.assertIn(self.START, self.names)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        shutil.copytree(SCRIPTS, self.tmp / ".github/scripts", ignore=shutil.ignore_patterns("vectors", "__pycache__"))
+        self.work = self.tmp / "index-build"
+        (self.work / "books").mkdir(parents=True)
+        (self.tmp / "bin").mkdir()
+        tree = self.tmp / "source" / directory
+        tree.mkdir(parents=True)
+        for name in volumes:
+            (tree / name).write_bytes(b"scan")
+        archive = self.tmp / "volumes.tar.zst"
+        subprocess.run(f"tar -C '{tree.parent}' -cf - . | zstd -q -o '{archive}'", shell=True, check=True)
+        self.archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        # The download goes on until the test releases it, as a long one does.
+        (self.tmp / "bin/curl").write_text(
+            '#!/bin/bash\necho "curl started" >&2\nwhile [ ! -f "$FIXTURE/release" ]; do sleep 0.05; done\n'
+            'while [ $# -gt 0 ]; do [ "$1" != -o ] || cp "$FIXTURE/volumes.tar.zst" "$2"; shift; done\n')
+        (self.tmp / "bin/sudo").write_text('#!/bin/sh\nexec "$@"\n')
+        for command in ("curl", "sudo"):
+            (self.tmp / "bin" / command).chmod(0o755)
+        self.output = self.tmp / "output"
+        self.output.write_text("")
+        self.addCleanup(lambda: self.run_step("Release the work directory"))
+
+    def run_step(self, name):
+        return subprocess.run(["bash", "-e", "-c", self.steps[self.names.index(name)]["run"]], cwd=self.tmp, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+                              env=dict(os.environ, WORK=str(self.work), GITHUB_WORKSPACE=str(self.tmp), FIXTURE=str(self.tmp),
+                                       GITHUB_OUTPUT=str(self.output), PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}"))
+
+    def test_the_volumes_are_fetched_beside_the_preparation_and_waited_for_before_the_index(self):
+        self.assertIn(self.START, self.names)
+        order = [self.names.index(name) for name in (
+            "Prepare a clean work directory", self.START, "Prepare the application runtime image",
+            "Download and verify the published application binary", "Download the released database", self.WAIT,
+            "Build the index with the verified published application")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(order[-1], order[-2] + 1)
+        self.assertEqual(self.steps[order[-2]]["id"], "talmud")
+
+    def test_the_start_returns_at_once_and_the_wait_hands_over_the_volumes_and_outputs(self):
+        self.prepare()
+        started = self.run_step(self.START)   # returns while the download still runs
+        self.assertEqual(started.returncode, 0, started.stdout)
+        self.assertEqual(self.output.read_text(), "")
+        (self.tmp / "release").touch()
+        waited = self.run_step(self.WAIT)
+        self.assertEqual(waited.returncode, 0, waited.stdout)
+        self.assertIn("curl started", waited.stdout)
+        self.assertIn("2 bundled volumes in place", waited.stdout)
+        digest = hashlib.sha256("ברכות.pdf\nשבת.pdf\n".encode()).hexdigest()
+        self.assertEqual(self.output.read_text(), f"talmud_bavli_sha256={self.archive_sha}\ntalmud_volumes=2\n"
+                                                  f"talmud_volumes_digest={digest}\n")
+        self.assertEqual((self.work / "books/תלמוד בבלי/.version").read_text().strip(), self.archive_sha)
+
+    def test_a_failure_in_the_background_fails_the_wait_with_its_whole_log(self):
+        self.prepare(volumes=())
+        self.assertEqual(self.run_step(self.START).returncode, 0)
+        (self.tmp / "release").touch()
+        waited = self.run_step(self.WAIT)
+        self.assertNotEqual(waited.returncode, 0, waited.stdout)
+        self.assertIn("curl started", waited.stdout)
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_a_background_that_was_killed_fails_the_wait(self):
+        self.prepare()
+        self.assertEqual(self.run_step(self.START).returncode, 0)
+        os.killpg(int((self.work / "talmud-step/pid").read_text()), signal.SIGKILL)
+        waited = self.run_step(self.WAIT)
+        self.assertNotEqual(waited.returncode, 0, waited.stdout)
+        self.assertIn("ended without a result", waited.stdout)
+
+    def test_the_cleanup_stops_what_still_runs_before_it_removes_the_directory(self):
+        self.prepare()
+        self.assertEqual(self.run_step(self.START).returncode, 0)
+        group = int((self.work / "talmud-step/pid").read_text())
+        os.killpg(group, 0)
+        cleaned = self.run_step("Release the work directory")
+        self.assertEqual(cleaned.returncode, 0, cleaned.stdout)
+        self.assertFalse(self.work.exists())
+        states = subprocess.run(["ps", "-o", "stat=", "-g", str(group)], capture_output=True, text=True).stdout.split()
+        self.assertEqual([state for state in states if not state.startswith("Z")], [])
 
 
 class AppIndexIdentityTest(unittest.TestCase):
